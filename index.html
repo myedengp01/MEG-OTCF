@@ -553,6 +553,84 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
+<!-- ===================== Claimant from the CMS staff record (v2026.12.01) =====================
+     The claimant is the signed-in login's own staff record in the MyEden Group CMS, shown read-only and confirmed with a tick
+     before submitting. Logins allowed to claim for other people (CMS permission) choose the person from the staff list.
+     A login not linked to a staff record cannot submit (ask HR). The database checks the same rules when a claim is sent. -->
+<style>
+  .meg-who{margin:8px 0 4px;padding:9px 12px;border:1px solid #c9d6ea;border-radius:8px;background:#f4f8ff;font-size:13px;line-height:1.5}
+  .meg-who-pick select{margin-left:6px;max-width:100%;padding:4px 6px}
+  .meg-who-name{margin-top:2px}
+  .meg-who-ok{display:flex;gap:8px;align-items:flex-start;margin-top:6px;font-weight:500;cursor:pointer}
+  .meg-who-ok input{margin-top:3px;width:16px;height:16px;flex:none}
+  .meg-who-help{color:#666;font-size:12px;margin-top:2px}
+  .meg-who-bad{color:#a11;font-weight:600}
+  @media print{.meg-who{display:none!important}}
+</style>
+<script>
+const MEG = { form: null, id: null, person: null, setName: null, ready: false };
+function megEsc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function megNorm(s){ return String(s || '').toUpperCase().replace(/[‘’`´']/g, '').replace(/[^A-Z0-9]+/g, ''); }
+async function megInit(form, setName, mountAfter, hideEl){
+  MEG.form = form; MEG.setName = setName;
+  let box = document.getElementById('megWho');
+  if(!box){ box = document.createElement('div'); box.id = 'megWho'; box.className = 'meg-who'; mountAfter.insertAdjacentElement('afterend', box); }
+  try{
+    const { data, error } = await sb.rpc('meg_claim_identity', { p_form: form });
+    if(error) throw error;
+    MEG.id = data;
+  }catch(e){
+    console.error('Staff record not loaded', e);
+    box.innerHTML = '<div class="meg-who-bad">Your staff record could not be loaded. Reload the page; if this stays, ask HR.</div>';
+    return;
+  }
+  MEG.ready = true;
+  if(hideEl && (MEG.id.me || MEG.id.can_behalf)) hideEl.style.display = 'none';
+  if(MEG.id.me) megChoose(MEG.id.me.id); else megRender();
+}
+function megStaff(){
+  const l = (MEG.id && MEG.id.staff) || []; const me = MEG.id && MEG.id.me;
+  return me && !l.some(s => s.id === me.id) ? [me, ...l] : l;
+}
+function megChoose(pid){
+  const p = megStaff().find(s => String(s.id) === String(pid)) || null;
+  MEG.person = p;
+  if(p && MEG.setName) MEG.setName(p.name, p);
+  megRender();
+}
+function megLabel(s){ return megEsc(s.name) + (s.employee_id ? ' (' + megEsc(s.employee_id) + ')' : ''); }
+function megRender(){
+  const box = document.getElementById('megWho'); if(!box || !MEG.id) return;
+  const me = MEG.id.me, can = MEG.id.can_behalf, p = MEG.person;
+  if(!me && !can){ box.innerHTML = '<div class="meg-who-bad">Your login is not linked to your staff record yet, so you cannot submit a claim. Ask HR.</div>'; return; }
+  const pick = can ? `<label class="meg-who-pick">Claim for <select id="megPick" onchange="megChoose(this.value)"><option value="">— choose the person —</option>${megStaff().map(s => `<option value="${megEsc(s.id)}" ${p && p.id === s.id ? 'selected' : ''}>${megLabel(s)}${me && s.id === me.id ? ' — me' : ''}</option>`).join('')}</select></label>` : '';
+  box.innerHTML = `${pick}<div class="meg-who-name">Claimant (from the CMS staff record): <b>${p ? megLabel(p) : '—'}</b></div>`
+    + (p ? `<label class="meg-who-ok"><input type="checkbox" id="megConfirm"> <span>I confirm this claim is for <b>${megLabel(p)}</b> and the name is correct.</span></label>
+       <div class="meg-who-help">Name wrong? Do not submit — ask HR to correct the staff record.</div>` : '');
+}
+// after a saved claim is loaded: its own person, else (for people who claim for others) the person with that name, else yourself
+function megAfterLoad(personId, name, own){
+  if(!MEG.ready) return;
+  const staff = megStaff();
+  if(personId && staff.some(s => String(s.id) === String(personId))) return megChoose(personId);
+  if(MEG.id.can_behalf){
+    const hit = staff.filter(s => megNorm(s.name) === megNorm(name));
+    if(hit.length === 1) return megChoose(hit[0].id);
+    MEG.person = null; return megRender();
+  }
+  if(own && MEG.id.me) return megChoose(MEG.id.me.id);
+  MEG.person = null; megRender();          // someone else's claim opened for viewing / admin editing: the name on it is left as it is
+}
+// call before submitting: null = stop (the reason has been shown)
+function megForSubmit(){
+  if(!MEG.ready){ alert('Your staff record is not loaded yet. Reload the page and try again.'); return null; }
+  if(!MEG.id.me && !MEG.id.can_behalf){ alert('Your login is not linked to your staff record yet, so you cannot submit a claim. Ask HR.'); return null; }
+  if(!MEG.person){ alert('Choose the person this claim is for.'); return null; }
+  if(!document.getElementById('megConfirm')?.checked){ alert('Tick the box to confirm the claimant name before you submit.'); return null; }
+  return { person_id: MEG.person.id, name: MEG.person.name, person: MEG.person, name_confirmed_at: new Date().toISOString() };
+}
+</script>
+
 
 <div id="authOverlay">
   <div class="auth-box" id="authBoxScriptError" style="display:none;text-align:center;">
@@ -1654,13 +1732,16 @@ async function onAuthReady(){
     if(el) el.style.display = currentPerm.can_submit ? '' : 'none';
   });
 
-  // Name: from the CMS staff list, pre-selected to the signed-in user's own record (still changeable)
-  if(await loadOtcfStaff()){
-    if(!document.getElementById('empName').value && OTCF_ME) setStaffByPerson(OTCF_ME);
-  } else if(currentProfile?.full_name && !document.getElementById('empName').value){
-    rememberOtcfValue('empName', currentProfile.full_name);
-    document.getElementById('empName').value = currentProfile.full_name;
-  }
+  // Name: the signed-in login's CMS staff record (v2026.12.01), confirmed before submitting; people allowed to claim
+  // for others choose the person in the box under the header. The Name list only shows the chosen person.
+  await loadOtcfStaff();
+  const empSel = document.getElementById('empName');
+  await megInit('otcf', (name, p) => {
+    if(!(OTCF_STAFF && setStaffByPerson(p.id))){ rememberOtcfValue('empName', name); empSel.value = name; }
+    if(p.department && !document.getElementById('department').value){ rememberOtcfValue('department', p.department); document.getElementById('department').value = p.department; }
+    if(p.designation && !document.getElementById('designation').value){ rememberOtcfValue('designation', p.designation); document.getElementById('designation').value = p.designation; }
+  }, document.querySelector('.header-grid'), null);
+  if(MEG.ready && (MEG.id.me || MEG.id.can_behalf)){ empSel.disabled = true; empSel.title = 'From your CMS staff record'; }
 
   await loadOtcfSharedLists();
 
@@ -1906,6 +1987,7 @@ async function selectDraftToLoad(index){
     if(val) rememberOtcfValue(id, val);
     document.getElementById(id).value = val || '';
   });
+  if(typeof megAfterLoad === 'function') megAfterLoad(draft.person_id || null, draft.emp_name || '', !draft.submitted_by || draft.submitted_by === currentUser?.id);
   document.getElementById('submissionDate').value = draft.submission_date || '';
   document.getElementById('whFrom').value = draft.working_hour_from || '09:00';
   document.getElementById('whTo').value = draft.working_hour_to || '18:00';
@@ -2067,11 +2149,11 @@ async function submitClaim(){
     alert('Can Submit permission is required to submit an OTCF claim. Approver permission alone does not grant submission rights.');
     return;
   }
-  if(OTCF_STAFF && !selectedStaffPerson()){ alert('Choose your name from the list (it comes from the CMS staff records). If your name is missing, ask HR.'); return; }
+  const megWho = megForSubmit(); if(!megWho) return;
   document.querySelectorAll('#tableBody tr.day-row').forEach(tr => checkDaySlots(tr));
   if(document.querySelector('#tableBody .slot-clash')){ alert('Two OT times on the same day overlap (marked red). Correct them before submitting.'); return; }
   const limitWarn = otcfLimitWarnings();
-  if(!confirm((limitWarn.length ? 'Please check (Employment Act limits):\n• ' + limitWarn.join('\n• ') + '\n\nYou can still submit; the approver sees this too.\n\n' : '') + 'Submit this claim for approval? You will not be able to edit it after submitting.')) return;
+  if(!confirm((limitWarn.length ? 'Please check (Employment Act limits):\n• ' + limitWarn.join('\n• ') + '\n\nYou can still submit; the approver sees this too.\n\n' : '') + `Submit this claim for ${megWho.name} for approval? You will not be able to edit it after submitting.`)) return;
 
   const submitBtn = document.getElementById('btnSubmitClaim');
   const originalText = submitBtn ? submitBtn.textContent : '';
@@ -2081,6 +2163,7 @@ async function submitClaim(){
     const payload = collectOtcfPayload('submitted');
     payload.submitted_by = currentUser.id;
     payload.submitted_at = new Date().toISOString();
+    Object.assign(payload, { person_id: megWho.person_id, emp_name: megWho.name, name_confirmed_at: megWho.name_confirmed_at });
 
     const draftId = await ensureDraftExistsForSubmit(payload);
 
@@ -3282,7 +3365,7 @@ window.addEventListener('load', async ()=>{
 
 /* v16:45 — persisted OTCF identity lock */
 (function(){
-  const RELEASE='v2026.11.03-22:00';
+  const RELEASE='v2026.12.01-16:30';
   function setLocked(locked){
     ['companySelect','serialYYYYMM','serialDD','serialHHMM'].forEach(id=>{
       const el=document.getElementById(id);
